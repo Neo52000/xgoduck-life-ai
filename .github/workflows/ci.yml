@@ -29,3 +29,28 @@ jobs:
         run: python -m pytest -q
       - name: Compile source
         run: python -m compileall -q lifeai tools
+
+  # Audit path traversal du 19/12/2026 (docs/AUDIT-PATH-TRAVERSAL-2026-12-19.md).
+  # Job distinct, sans dépendance au reste de la CI. `--metrics=off` : aucune télémétrie.
+  semgrep:
+    name: Semgrep SAST
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container:
+      image: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@v4
+
+      # Règles communautaires téléchargées depuis semgrep.dev : un secret en dur échoue ici.
+      - name: Secrets en dur (bloquant)
+        run: semgrep scan --metrics=off --config=p/secrets --error lifeai/ tools/
+
+      # Les fixtures prouvent que les règles maison détectent les cas vulnérables
+      # (`ruleid`) sans signaler les cas sûrs (`ok`).
+      - name: Path traversal, fixtures des règles (bloquant)
+        run: |
+          semgrep --test --metrics=off --config .semgrep/path-traversal.yml .semgrep/tests/path-traversal.py
+
+      # Entrée de requête vers un chemin de fichier. Faux positif : `nosemgrep: <règle> -- <justification>`.
+      - name: Path traversal, scan (bloquant)
+        run: semgrep scan --metrics=off --config=.semgrep/path-traversal.yml --error lifeai/ tools/
