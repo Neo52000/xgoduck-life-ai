@@ -1,0 +1,171 @@
+# Règles maison path traversal (CWE-22 / CWE-23 / CWE-36 / CWE-73), Python.
+# Audit du 19/12/2026 : docs/AUDIT-PATH-TRAVERSAL-2026-12-19.md
+# Fixtures : .semgrep/tests/path-traversal.py (`ruleid:` = doit signaler, `ok:` = ne doit pas).
+# Faux positif : `# nosemgrep: <id-règle> -- <justification>` sur la ligne signalée.
+rules:
+  - id: request-input-to-filesystem-path
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Une entrée de requête (paramètre, corps, nom de fichier téléversé) atteint un chemin
+      de fichier sans neutralisation (CWE-22 / CWE-73). Utiliser `secure_filename`,
+      `os.path.basename`, `Path(x).name`, un identifiant UUID, une liste blanche, ou
+      résoudre le chemin puis vérifier `is_relative_to(racine)` avant l'accès.
+    metadata:
+      cwe: ["CWE-22", "CWE-23", "CWE-36", "CWE-73"]
+      category: security
+    mode: taint
+    pattern-sources:
+      # Flask
+      - pattern: request.args
+      - pattern: request.args.get(...)
+      - pattern: request.form
+      - pattern: request.form.get(...)
+      - pattern: request.values
+      - pattern: request.values.get(...)
+      - pattern: request.json
+      - pattern: request.get_json(...)
+      - pattern: request.view_args
+      - pattern: request.files
+      - pattern: request.cookies
+      - pattern: request.headers
+      - pattern: $F.filename
+        # `UploadFile.filename` (Starlette/FastAPI) et `FileStorage.filename` (Flask)
+      # FastAPI / Starlette : paramètres de route (chemin, requête, corps) d'un handler
+      - patterns:
+          - pattern-inside: |
+              @$APP.$METHOD(...)
+              def $FUNC(..., $P, ...):
+                  ...
+          - pattern: $P
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(get|post|put|patch|delete|api_route|head|options)$
+      - patterns:
+          - pattern-inside: |
+              @$APP.$METHOD(...)
+              async def $FUNC(..., $P, ...):
+                  ...
+          - pattern: $P
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(get|post|put|patch|delete|api_route|head|options)$
+      # Starlette brut
+      - pattern: request.query_params
+      - pattern: request.path_params
+      - pattern: await request.json()
+      - pattern: await request.form()
+    pattern-sanitizers:
+      - pattern: secure_filename(...)
+      - pattern: werkzeug.utils.secure_filename(...)
+      - pattern: os.path.basename(...)
+      - pattern: posixpath.basename(...)
+      - pattern: ntpath.basename(...)
+      - pattern: pathlib.Path(...).name
+      - pattern: Path(...).name
+      - pattern: PurePath(...).name
+      - pattern: PurePosixPath(...).name
+      - pattern: PureWindowsPath(...).name
+      - pattern: uuid.UUID(...)
+      - pattern: UUID(...)
+      - pattern: safe_join(...)
+      - pattern: flask.safe_join(...)
+      - pattern: werkzeug.utils.safe_join(...)
+      # Lecture en base : la valeur lue (nom stocké, chemin enregistré) n'est plus l'entrée.
+      # La clé de recherche est l'entrée, pas le résultat. Relire que la valeur stockée
+      # est bien produite côté serveur (nom généré, UUID), voir le rapport d'audit.
+      - patterns:
+          - pattern: $DB.$M(...)
+          - metavariable-regex:
+              metavariable: $DB
+              regex: ^(db|session|sess|conn|cursor|repo|repository)$
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^(get|scalar|scalars|execute|query|fetchone|fetchall|first|one)$
+      - pattern: int(...)
+      - pattern: float(...)
+      - pattern: bool(...)
+      # Aides maison nommées `safe_*` ou `sanitize_*` (à relire au cas par cas)
+      - patterns:
+          - pattern: $FN(...)
+          - metavariable-regex:
+              metavariable: $FN
+              regex: ^(.*\.)?(safe|sanitize)_[A-Za-z0-9_]+$
+      # Garde `if not <chemin>.is_relative_to(RACINE): raise` : le chemin vérifié est sûr ensuite
+      - patterns:
+          - pattern: $PATH
+          - pattern-inside: |
+              if not $PATH.is_relative_to($ROOT):
+                  ...
+                  raise ...
+                  ...
+              ...
+      - patterns:
+          - pattern: $PATH
+          - pattern-inside: |
+              if not $PATH.resolve().is_relative_to($ROOT):
+                  ...
+                  raise ...
+                  ...
+              ...
+      # Liste blanche : `if entrée not in {...}: raise` puis usage de l'entrée validée
+      - patterns:
+          - pattern: $K
+          - pattern-inside: |
+              if $K not in $ALLOWED:
+                  ...
+                  raise ...
+                  ...
+              ...
+      - patterns:
+          - pattern: $K
+          - pattern-inside: |
+              if $K not in $ALLOWED:
+                  ...
+                  return ...
+              ...
+    pattern-sinks:
+      - patterns:
+          - pattern: $X
+          - pattern-either:
+              - pattern-inside: open($X, ...)
+              - pattern-inside: io.open($X, ...)
+              - pattern-inside: os.path.join(..., $X, ...)
+              - pattern-inside: posixpath.join(..., $X, ...)
+              - pattern-inside: send_file($X, ...)
+              - pattern-inside: send_from_directory(..., $X, ...)
+              - pattern-inside: flask.send_file($X, ...)
+              - pattern-inside: FileResponse($X, ...)
+              - pattern-inside: starlette.responses.FileResponse($X, ...)
+              - pattern-inside: shutil.$F($X, ...)
+              - pattern-inside: shutil.$F(..., $X)
+              - pattern-inside: os.remove($X)
+              - pattern-inside: os.unlink($X)
+              - pattern-inside: os.rmdir($X)
+              - pattern-inside: os.makedirs($X, ...)
+              - pattern-inside: os.mkdir($X, ...)
+              - pattern-inside: os.listdir($X)
+              - pattern-inside: os.scandir($X)
+              - pattern-inside: os.rename($X, ...)
+              - pattern-inside: os.replace($X, ...)
+              - pattern-inside: zipfile.ZipFile($X, ...)
+              - pattern-inside: tarfile.open($X, ...)
+      # Opérations sur un objet Path déjà construit à partir de l'entrée
+      # (`Path(base) / entrée`, `Path(entrée)`) : le chemin atteint le disque ici.
+      - patterns:
+          - pattern: $P
+          - pattern-either:
+              - pattern-inside: $P.read_text(...)
+              - pattern-inside: $P.read_bytes(...)
+              - pattern-inside: $P.write_text(...)
+              - pattern-inside: $P.write_bytes(...)
+              - pattern-inside: $P.open(...)
+              - pattern-inside: $P.unlink(...)
+              - pattern-inside: $P.mkdir(...)
+              - pattern-inside: $P.rmdir(...)
+              - pattern-inside: $P.rename(...)
+              - pattern-inside: $P.iterdir(...)
+          - metavariable-pattern:
+              metavariable: $P
+              patterns:
+                - pattern-not: $A.$B
